@@ -1,0 +1,110 @@
+# Deploying the prototype for cross-device testing
+
+## ⚠️ Read this first: not Vercel (yet)
+
+This prototype keeps the event state and the round clock **in server memory**
+(`src/lib/eventManager.ts` — an in-memory `Map` + `setTimeout`).
+
+Vercel runs Next.js routes as **stateless serverless functions**:
+
+- Requests hit different instances, so memory isn't shared → host and participant
+  end up on different lambdas → "event not found".
+- `setTimeout` stops when the function returns → rounds never advance.
+
+So deploy to a host that runs **one persistent Node process**: **Railway** or
+**Render** (instructions below). When we later move state to Postgres + Redis,
+Vercel becomes a fine target — see the last section.
+
+---
+
+## Step 1 — Delete the partial `node_modules`
+
+Earlier install attempts may have left a partial `node_modules/` in this folder.
+Delete it so the cloud build starts clean (it's git-ignored anyway):
+
+```bash
+# from the project folder
+rm -rf node_modules        # macOS/Linux
+# or on Windows PowerShell:
+Remove-Item -Recurse -Force node_modules
+```
+
+## Step 2 — Push to GitHub
+
+```bash
+cd "path/to/Dating app Dhaval"
+
+git init
+git add .
+git commit -m "Speed-dating rotation prototype"
+
+# Create an empty repo on github.com first (no README), then:
+git branch -M main
+git remote add origin https://github.com/<your-username>/<your-repo>.git
+git push -u origin main
+```
+
+`.gitignore` already excludes `node_modules`, `.next`, and `.env.local`, so your
+Daily key is **not** committed. Good.
+
+## Step 3 — Deploy on Railway (recommended, easiest)
+
+1. Go to <https://railway.app> → **New Project** → **Deploy from GitHub repo** →
+   pick your repo.
+2. Railway auto-detects Next.js. Confirm/set:
+   - **Build command:** `npm install && npm run build`
+   - **Start command:** `npm start`
+3. Open the service → **Variables** → add:
+   - `DAILY_API_KEY` = your Daily key
+   - `ROUND_SECONDS` = `45` (optional; good length for real testing)
+   - `BREAK_SECONDS` = `10` (optional)
+   - `MAX_ROUNDS` = `7` (optional)
+4. Under **Settings → Networking**, click **Generate Domain**. That public URL is
+   what you open on every device.
+
+> Keep it to **one instance** (the default). Do not scale to multiple replicas —
+> the in-memory state assumes a single server.
+
+### Or deploy on Render
+
+1. <https://render.com> → **New** → **Web Service** → connect your repo.
+2. Settings:
+   - **Environment:** Node
+   - **Build command:** `npm install && npm run build`
+   - **Start command:** `npm start`
+   - **Instance type:** any (Free works for testing; note free instances sleep
+     after inactivity and cold-start in ~30s).
+3. **Environment → Add Environment Variable:** `DAILY_API_KEY` (+ the optional
+   `ROUND_SECONDS` / `BREAK_SECONDS` / `MAX_ROUNDS`).
+4. Deploy. Use the `onrender.com` URL it gives you.
+
+## Step 4 — Test across devices
+
+1. On your laptop, open the deployed URL → **Host a new event**.
+2. **Copy the join link** and send it to your phone / another laptop (or open it in
+   another browser). Join with different names on each device.
+3. Back on the host screen, hit **Start event**.
+4. Each device should be placed into a shared Daily room with a countdown, then
+   auto-rotate to the next date after the break. Allow camera/mic on each device.
+
+You need **at least 2 participants**; add a 3rd/4th to see real rotation and the
+"sitting out" case.
+
+---
+
+## Making it Vercel-ready later (the real architecture)
+
+When you want Vercel (or any multi-instance host), move the three pieces of shared
+state out of process memory:
+
+1. **Event + participant + schedule state → Postgres** (or Upstash Redis for the
+   prototype). API routes read/write there instead of the in-memory `Map`.
+2. **Round clock → derive lazily, don't rely on `setTimeout`.** Store
+   `eventStartedAt` and compute the current round/phase from elapsed time on each
+   request. Provision the next round's Daily rooms with a scheduled job
+   (Vercel Cron, QStash, or a small worker) rather than an in-process timer.
+3. **Per-round room provisioning → a durable job/queue** so exactly one worker
+   creates the rooms, even with many instances.
+
+That's the same logic you have now, just with the store and the timer swapped for
+durable infrastructure. Happy to do that refactor when you're ready.
