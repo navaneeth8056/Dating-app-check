@@ -1,110 +1,110 @@
-# SpeedDate — event runtime (DB-backed)
+# SpeedDate — virtual speed-dating platform
 
-Virtual speed-dating event system: upload participants + a preset pairing
-allocation, email each person a private link, and run a synchronized rotation of
-timed 1:1 Daily video dates on a **restart-proof clock**.
+A web app that runs live, timed 1:1 video "speed dates" and rotates participants
+through multiple partners automatically. Inspired by DateNight AI.
 
-> Status: **Step 1 (durable foundation) complete.** Uploads, email delivery, and
-> the polished no-show/leave UX are Steps 2–4. See `PLAN.md`.
+## What it does
 
-## Architecture
+Two ways to run an event:
 
-- **Next.js (App Router) + TypeScript** — UI, API routes, engine.
-- **Postgres + Prisma** — all state of record (`prisma/schema.prisma`).
-- **Daily REST + daily-js** — per-pair private rooms and tokens.
-- **Derived clock** — the DB stores only an anchor (`currentRound` +
-  `roundStartedAt`); `src/lib/clock.ts` projects the true round/phase from it, so
-  state survives restarts and is consistent across instances. Round advancement
-  and Daily-room provisioning are made idempotent with Postgres advisory locks
-  (`src/lib/eventEngine.ts`).
+- **Planned event** — upload a participant list (Excel), the app generates the
+  dating pairs (man↔woman, matched by nearest age, up to 5 dates each, no
+  repeats), and each person gets a personal **access code**. They join one event
+  link, enter their code, and the host starts the rotation.
+- **Instant event** — share one join link, people self-join with just a name, the
+  host **shuffles** them into random pairs and starts. Good for quick/ad-hoc runs.
 
-Identity is the **access token** in each participant's URL (`/e/<token>`) — only
-uploaded participants can enter.
+During an event everyone is rotated through their scheduled partners on a shared
+countdown. Participants can **leave** a date (e.g. if uncomfortable) and rejoin or
+move on; if they drop and reopen the link they resume. The host can **end the
+event for everyone** at any time.
 
-## Setup
+## How it works (built so far)
 
-1. **Install**
+- **Restart-proof clock** — event state lives in Postgres; the current round/phase
+  is *derived* from a stored anchor, so a server restart doesn't lose the event.
+- **Age-proximity matcher** (planned) and **random shuffle** (instant), both
+  producing the same round/pairing structure the runtime plays.
+- **Video** via Daily.co — a private room + per-person token is provisioned per
+  pair per round; clients auto leave/join each round.
+- **Email-gated access** — planned participants enter via a personal access code;
+  instant participants self-join by name.
+- Host console: upload, generate/shuffle, preview pairings, see access codes,
+  start, and end. CSV export of the schedule. (Emailing invites = next step.)
 
+## Tech stack
+
+Next.js (App Router) + TypeScript · Postgres + Prisma · Daily.co (`@daily-co/daily-js`)
+· SheetJS (xlsx upload).
+
+## Prerequisites
+
+- Node.js 18+
+- A Postgres database (free: https://neon.tech)
+- A Daily.co API key (https://dashboard.daily.co/developers) — only needed for the
+  live video, not for setup/matching.
+
+## Setup & run
+
+1. Install dependencies:
    ```bash
    npm install
    ```
-
-2. **Provide a Postgres database.** Easiest free option: create a project at
-   [neon.tech](https://neon.tech) and copy the connection string.
-
-   ```bash
-   cp .env.local.example .env.local
+2. Create a **`.env`** file in the project root (Prisma reads `.env`, not
+   `.env.local`):
    ```
-
-   Edit `.env.local` and set:
-   - `DATABASE_URL` — your Postgres connection string
-   - `DAILY_API_KEY` — from <https://dashboard.daily.co/developers>
-   - (optional) `ROUND_SECONDS` / `BREAK_SECONDS` — short for testing (e.g. 30 / 8)
-
-3. **Create the database tables**
-
-   ```bash
-   npx prisma migrate dev --name init
+   DATABASE_URL="postgresql://USER:PASSWORD@HOST/DB?sslmode=require"
+   DAILY_API_KEY="your_daily_key"
+   # optional — short rounds for local testing (production: 420 / 60)
+   ROUND_SECONDS=30
+   BREAK_SECONDS=8
    ```
-
-4. **Seed a test event** (creates participants + a preset allocation and prints
-   everyone's private links)
-
+   Use Neon's **direct** (non-pooled) connection string for `DATABASE_URL`.
+3. Create the database tables:
    ```bash
-   npm run db:seed
+   npx prisma migrate dev
    ```
-
-5. **Run**
-
+4. Run the app:
    ```bash
    npm run dev
    ```
+   Open http://localhost:3000.
 
-## Trying the rotation
+## Try it
 
-1. The seed output prints a **host console** URL and one **participant link per
-   person**. Open the host console in one tab.
-2. Open 2–3 of the participant links in separate browser windows (normal +
-   incognito, etc.). Allow camera/mic.
-3. On the host console, click **Start event**.
-4. Each window joins its preset partner with a countdown; after the break they
-   auto-rotate to the next round's partner. Try the **Leave this date** button,
-   and try closing/reopening a participant link to confirm it resumes.
+- **Planned:** Create a Planned event → "+8 sample people" (or upload an Excel with
+  columns `name, email, age, gender`) → **Generate** → copy a person's access code
+  → open the join link in another window, enter the code → **Start event**.
+- **Instant:** Create an Instant event → copy the join link → open it in 2–3 windows
+  and enter names → **Shuffle** → **Start event**.
 
-## What's verified vs. what needs your DB
+Open participant links in separate browser windows (normal + incognito) and allow
+camera/mic. Use **End event for everyone** to stop.
 
-- **Verified in isolation:** the round-robin scheduler and the derived clock
-  (including restart/fast-forward) have unit tests that pass.
-- **Needs your Postgres + Daily key to exercise end-to-end:** migrations, the
-  engine's DB reads/writes, and live Daily rooms. Run the steps above to do a
-  full local pass.
-
-## Project layout
+## Project structure
 
 ```
-prisma/
-  schema.prisma     Event, Participant, Round, Pairing, RoundState
-  seed.ts           sample event + participants + allocation
+prisma/schema.prisma     data model (Event, Participant, Round, Pairing, RoundState)
+prisma/seed.ts           sample event seeder (npm run db:seed)
 src/lib/
-  db.ts             Prisma client singleton
-  clock.ts          pure, tested clock projection
-  eventEngine.ts    DB-backed engine: start, ensureProgress, provisioning, views
-  daily.ts          Daily REST (rooms + tokens)
-  scheduler.ts      round-robin generator (used by the seed; real events upload pairs)
-src/app/
-  page.tsx                  organizer landing (create event)
-  host/[eventId]/page.tsx   host console + live monitor
-  e/[token]/page.tsx        participant surface (token-gated)
-  api/events/...            create / start / host
-  api/p/[token]/state       token-gated participant view
-src/components/
-  EventRoom.tsx     Daily frame + reconcile to server assignment + leave/rejoin
-  Countdown.tsx     clock-skew-corrected countdown
+  clock.ts               pure, restart-proof round/phase projection
+  eventEngine.ts         runtime: start, advance, Daily provisioning, participant view
+  eventAdmin.ts          planned setup: import, generate, preview, export
+  eventModes.ts          instant shuffle + join (by code / by name) + event info
+  ageMatcher.ts          age-proximity cross-gender matcher
+  scheduler.ts           round-robin (used by instant shuffle)
+  daily.ts               Daily REST (rooms + tokens)
+src/app/                 pages (landing, host console, join, participant room) + API routes
+src/components/          EventRoom, HostSetup, InstantPanel, Countdown
 ```
 
-## Next steps (see PLAN.md)
-Step 2: admin uploads (participants.xlsx + allocation.xlsx). Step 3: email-gated
-link delivery. Step 4: runtime hardening (server-side presence for the partner
-"hasn't joined" screen, durable skip, host controls, throttled provisioning).
-Step 5: load test + pilot.
-```
+## Not built yet / next steps
+
+- Emailing the join link + access code (the "Send invites" button is a placeholder).
+- Post-event "who would you see again" feedback + mutual-match.
+- Load testing and scaling for ~300 concurrent participants.
+
+## Notes
+
+- `.env` and `.env.local` are gitignored — keep your DB URL and Daily key out of git.
+- Commit `prisma/migrations/` so the schema rebuilds on any machine.
