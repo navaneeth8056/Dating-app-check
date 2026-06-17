@@ -5,68 +5,72 @@ import { useState } from "react";
 
 export default function Home() {
   const router = useRouter();
-  const [creating, setCreating] = useState(false);
-  const [joinId, setJoinId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [hostId, setHostId] = useState("");
 
-  async function createEvent() {
-    setCreating(true);
+  async function createEvent(mode: "PLANNED" | "INSTANT") {
+    setBusy(true);
     try {
-      const res = await fetch("/api/events", { method: "POST" });
+      const res = await fetch("/api/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, mode }),
+      });
       const data = await res.json();
       router.push(`/host/${data.id}`);
     } finally {
-      setCreating(false);
+      setBusy(false);
     }
   }
 
   return (
     <div className="wrap">
       <div className="brand">
-        Speed<span>Date</span> · rotation prototype
+        Speed<span>Date</span> · organizer
       </div>
 
       <div className="card">
-        <h1>Timed 1:1 video rotation</h1>
-        <p className="muted">
-          A working slice of the event runtime: a host starts an event, participants
-          join a lobby, and the server rotates everyone through timed one-on-one
-          Daily video rooms — automatically leaving and joining each round, with no
-          repeated pairings.
-        </p>
-        <div className="row" style={{ marginTop: 16 }}>
-          <button className="btn" onClick={createEvent} disabled={creating}>
-            {creating ? "Creating…" : "Host a new event"}
-          </button>
-          <span className="muted">You'll get a shareable join link for testers.</span>
+        <h1>Create an event</h1>
+        <div className="row" style={{ marginTop: 12 }}>
+          <input
+            className="field"
+            placeholder="Event name (e.g. Vegan Date Night)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            style={{ maxWidth: 320 }}
+          />
         </div>
+        <div className="row" style={{ marginTop: 8 }}>
+          <button className="btn" disabled={busy} onClick={() => createEvent("PLANNED")}>
+            Planned event
+          </button>
+          <button className="btn secondary" disabled={busy} onClick={() => createEvent("INSTANT")}>
+            Instant event
+          </button>
+        </div>
+        <p className="muted" style={{ marginTop: 10, fontSize: 13 }}>
+          <b>Planned:</b> upload a list → generate pairs → people join with a personal access code.
+          <br />
+          <b>Instant:</b> share one link → people self-join → you shuffle &amp; start.
+        </p>
       </div>
 
       <div className="card">
-        <h2>Join an existing event</h2>
-        <p className="muted">Enter the event code your host shared with you.</p>
+        <h2>Open an existing host console</h2>
         <div className="row">
           <input
             className="field"
-            placeholder="event code (e.g. a1b2c3)"
-            value={joinId}
-            onChange={(e) => setJoinId(e.target.value.trim())}
-            style={{ maxWidth: 260 }}
+            placeholder="event id"
+            value={hostId}
+            onChange={(e) => setHostId(e.target.value.trim())}
+            style={{ maxWidth: 320 }}
           />
-          <button
-            className="btn secondary"
-            disabled={!joinId}
-            onClick={() => router.push(`/join/${joinId}`)}
-          >
-            Go to lobby
+          <button className="btn secondary" disabled={!hostId} onClick={() => router.push(`/host/${hostId}`)}>
+            Open
           </button>
         </div>
       </div>
-
-      <p className="muted" style={{ marginTop: 24, fontSize: 13 }}>
-        To test the rotation you need at least 2 participants. Open the join link in
-        two different browsers (or one normal + one incognito window), join with two
-        names, then hit <b>Start event</b> on the host screen.
-      </p>
     </div>
   );
 }

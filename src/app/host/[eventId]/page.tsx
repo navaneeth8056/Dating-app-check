@@ -3,48 +3,49 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Countdown from "@/components/Countdown";
+import HostSetup from "@/components/HostSetup";
+import InstantPanel from "@/components/InstantPanel";
 
 type HostView = {
-  id: string;
-  status: "lobby" | "running" | "finished";
-  phase: "lobby" | "date" | "break" | "finished";
+  name: string;
+  status: "DRAFT" | "LOBBY" | "RUNNING" | "FINISHED";
+  phase: "LOBBY" | "DATE" | "BREAK" | "FINISHED";
   currentRound: number;
   totalRounds: number;
-  phaseEndsAt: number | null;
-  serverNow: number;
-  config: { roundSeconds: number; breakSeconds: number; maxRounds: number };
-  participants: { id: string; name: string }[];
+  roundSeconds: number;
+  breakSeconds: number;
+  serverNowMs: number;
+  participantCount: number;
+  roundsLoaded: number;
   currentPairings: { a: string; b: string }[];
-  sittingOut: string | null;
-  error?: string;
+  sittingOut: string[];
 };
 
 export default function HostPage() {
-  const params = useParams<{ eventId: string }>();
-  const eventId = params.eventId;
-
+  const { eventId } = useParams<{ eventId: string }>();
   const [data, setData] = useState<HostView | null>(null);
-  const [joinUrl, setJoinUrl] = useState("");
-  const [starting, setStarting] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<"PLANNED" | "INSTANT" | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setJoinUrl(`${window.location.origin}/join/${eventId}`);
+    fetch(`/api/events/${eventId}/info`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => !d.error && setMode(d.mode))
+      .catch(() => {});
   }, [eventId]);
 
   useEffect(() => {
     let alive = true;
     const poll = async () => {
       try {
-        const res = await fetch(`/api/events/${eventId}/host`, { cache: "no-store" });
-        const d = await res.json();
+        const d = await fetch(`/api/events/${eventId}/host`, { cache: "no-store" }).then((r) => r.json());
         if (alive && !d.error) setData(d as HostView);
       } catch {
-        /* retry next tick */
+        /* retry */
       }
     };
     poll();
-    const t = setInterval(poll, 1000);
+    const t = setInterval(poll, 1500);
     return () => {
       alive = false;
       clearInterval(t);
@@ -52,25 +53,30 @@ export default function HostPage() {
   }, [eventId]);
 
   async function start() {
-    setStarting(true);
+    setBusy(true);
     try {
       const res = await fetch(`/api/events/${eventId}/start`, { method: "POST" });
       const d = await res.json();
-      if (!res.ok) alert(d.error || "Could not start the event.");
+      if (!res.ok) alert(d.error || "Could not start.");
     } finally {
-      setStarting(false);
+      setBusy(false);
     }
   }
 
-  function copyLink() {
-    navigator.clipboard.writeText(joinUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  async function endEvent() {
+    if (!confirm("End the event for everyone now? This drops all active dates.")) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/events/${eventId}/end`, { method: "POST" });
+      const d = await res.json();
+      if (!res.ok) alert(d.error || "Could not end.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const canStart =
-    data?.status === "lobby" && (data?.participants.length ?? 0) >= 2 && !starting;
+  const notStarted = data?.status === "DRAFT" || data?.status === "LOBBY";
+  const canStart = notStarted && (data?.participantCount ?? 0) >= 2 && (data?.roundsLoaded ?? 0) >= 1;
 
   return (
     <div className="wrap">
@@ -81,101 +87,71 @@ export default function HostPage() {
       <div className="card">
         <div className="row">
           <div>
-            <h1 style={{ marginBottom: 4 }}>Event {eventId}</h1>
+            <h1 style={{ marginBottom: 4 }}>{data?.name ?? "Event"}</h1>
             <span className="pill">
-              {data?.status ?? "…"}
-              {data && data.status === "running"
-                ? ` · ${data.phase} · round ${Math.max(data.currentRound + 1, 0)}/${data.totalRounds}`
-                : ""}
+              {mode ? `${mode.toLowerCase()} · ` : ""}id {eventId} · {data?.status ?? "…"}
+              {data?.status === "RUNNING" ? ` · ${data.phase} · round ${Math.max(data.currentRound + 1, 0)}/${data.totalRounds}` : ""}
             </span>
           </div>
           <div className="spacer" />
-          {data?.status === "running" && (
+          {data?.status === "RUNNING" && data.phase === "DATE" && (
             <div style={{ textAlign: "right" }}>
-              <div className="muted" style={{ fontSize: 13 }}>
-                {data.phase === "date" ? "Round ends in" : "Next change"}
-              </div>
-              <Countdown phaseEndsAt={data.phaseEndsAt} serverNow={data.serverNow} />
+              <div className="muted" style={{ fontSize: 13 }}>Round ends in</div>
+              <Countdown phaseEndsAt={data.serverNowMs + data.roundSeconds * 1000} serverNow={data.serverNowMs} />
             </div>
           )}
         </div>
 
-        {data?.status === "lobby" && (
-          <>
-            <p className="muted" style={{ marginTop: 16 }}>
-              Share this link with testers. Open it in two browsers to simulate two
-              daters.
-            </p>
-            <div className="row">
-              <input className="field" readOnly value={joinUrl} style={{ maxWidth: 420 }} />
-              <button className="btn secondary" onClick={copyLink}>
-                {copied ? "Copied!" : "Copy link"}
-              </button>
-            </div>
-            <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>
-              Round {data.config.roundSeconds}s · break {data.config.breakSeconds}s ·
-              up to {data.config.maxRounds} rounds (set in <span className="code">.env.local</span>).
-            </p>
-          </>
-        )}
-      </div>
+        <div className="people" style={{ marginTop: 14 }}>
+          <div className="person">👥 {data?.participantCount ?? 0} participants</div>
+          <div className="person">🔁 {data?.roundsLoaded ?? 0} rounds</div>
+          <div className="person">⏱ {data?.roundSeconds ?? "—"}s date · {data?.breakSeconds ?? "—"}s break</div>
+        </div>
 
-      <div className="card">
-        <h2>
-          Participants{" "}
-          <span className="muted" style={{ fontWeight: 400 }}>
-            ({data?.participants.length ?? 0})
-          </span>
-        </h2>
-        {data && data.participants.length > 0 ? (
-          <div className="people">
-            {data.participants.map((p) => (
-              <div className="person" key={p.id}>
-                {p.name}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="muted">No one has joined yet.</p>
-        )}
-
-        {data?.status === "lobby" && (
+        {notStarted && (
           <div className="row" style={{ marginTop: 16 }}>
-            <button className="btn" disabled={!canStart} onClick={start}>
-              {starting ? "Starting…" : "Start event"}
+            <button className="btn" disabled={!canStart || busy} onClick={start}>
+              {busy ? "…" : "▶ Start event now"}
             </button>
-            {(data?.participants.length ?? 0) < 2 && (
-              <span className="muted">Need at least 2 participants.</span>
-            )}
+            {(data?.participantCount ?? 0) < 2 && <span className="muted">Add participants first.</span>}
+            {(data?.roundsLoaded ?? 0) < 1 && <span className="muted">Generate / shuffle the pairs first.</span>}
+          </div>
+        )}
+
+        {data?.status === "RUNNING" && (
+          <div className="row" style={{ marginTop: 16 }}>
+            <button className="btn" style={{ background: "#c0392b" }} disabled={busy} onClick={endEvent}>
+              ■ End event for everyone
+            </button>
+            <span className="muted" style={{ fontSize: 13 }}>Immediately ends all dates and closes the event.</span>
           </div>
         )}
       </div>
 
-      {data?.status === "running" && data.phase === "date" && (
+      {mode === "INSTANT" ? (
+        <InstantPanel eventId={eventId} started={!notStarted} />
+      ) : (
+        <HostSetup eventId={eventId} started={!notStarted} />
+      )}
+
+      {data?.status === "RUNNING" && data.phase === "DATE" && (
         <div className="card">
-          <h2>Live pairings · round {data.currentRound + 1}</h2>
+          <h2>Live · round {data.currentRound + 1}</h2>
           <div className="grid">
             {data.currentPairings.map((p, i) => (
-              <div className="pair" key={i}>
-                {p.a} <span className="muted">×</span> {p.b}
-              </div>
+              <div className="pair" key={i}>{p.a} <span className="muted">×</span> {p.b}</div>
             ))}
           </div>
-          {data.sittingOut && (
-            <p className="muted" style={{ marginTop: 10 }}>
-              Sitting out this round: <b>{data.sittingOut}</b>
-            </p>
+          {data.sittingOut.length > 0 && (
+            <p className="muted" style={{ marginTop: 10 }}>Sitting out: <b>{data.sittingOut.join(", ")}</b></p>
           )}
         </div>
       )}
 
-      {data?.status === "finished" && (
+      {data?.status === "FINISHED" && (
         <div className="card">
           <h2>Event finished 🎉</h2>
-          <p className="muted">
-            All rounds complete. In the full product this is where the post-event
-            feedback form and mutual-match detection kick in.
-          </p>
+          <p className="muted">All rounds complete.</p>
         </div>
       )}
     </div>

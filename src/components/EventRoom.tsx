@@ -2,56 +2,59 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { DailyCall } from "@daily-co/daily-js";
-import type { ParticipantView } from "@/lib/types";
+import type { ParticipantView } from "@/lib/eventEngine";
 import Countdown from "./Countdown";
 
 /**
- * The participant's in-event surface.
- *
- * Responsibilities:
- *  - Poll the server for "where should I be right now" (ParticipantView).
- *  - Own a single Daily call frame for the whole event.
- *  - When the server assigns a new room, leave the old one and join the new one.
- *  - When there's no assignment (lobby / break / sitting out / finished), leave
- *    and show a status overlay.
+ * Participant in-event surface, keyed on the access token in the URL.
+ * - Polls the token-gated state endpoint for the current assignment.
+ * - Owns one Daily call frame and reconciles it to the server assignment.
+ * - Leave drops the current date locally; on round change the choice resets so
+ *   the participant auto-joins their next scheduled partner.
  */
-export default function EventRoom({
-  eventId,
-  participantId,
-}: {
-  eventId: string;
-  participantId: string;
-}) {
+export default function EventRoom({ token }: { token: string }) {
   const [view, setView] = useState<ParticipantView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [leftByChoice, setLeftByChoice] = useState(false);
+
   const stageRef = useRef<HTMLDivElement>(null);
   const callRef = useRef<DailyCall | null>(null);
   const joinedUrlRef = useRef<string | null>(null);
   const [frameReady, setFrameReady] = useState(false);
+  const lastRoundRef = useRef<number>(-99);
 
-  // 1) Poll the server for this participant's current assignment.
   useEffect(() => {
     let alive = true;
     const poll = async () => {
       try {
-        const res = await fetch(
-          `/api/events/${eventId}/state?participantId=${participantId}`,
-          { cache: "no-store" }
-        );
+        const res = await fetch(`/api/p/${token}/state`, { cache: "no-store" });
         const data = await res.json();
-        if (alive && !data.error) setView(data as ParticipantView);
+        if (!alive) return;
+        if (data.error) setError(data.error);
+        else {
+          setError(null);
+          setView(data as ParticipantView);
+        }
       } catch {
-        /* transient network error — next tick will retry */
+        /* retry */
       }
     };
     poll();
-    const t = setInterval(poll, 1000);
+    const t = setInterval(poll, 1500);
     return () => {
       alive = false;
       clearInterval(t);
     };
-  }, [eventId, participantId]);
+  }, [token]);
 
-  // 2) Create exactly one Daily call frame for the lifetime of this component.
+  useEffect(() => {
+    if (!view) return;
+    if (view.currentRound !== lastRoundRef.current) {
+      lastRoundRef.current = view.currentRound;
+      setLeftByChoice(false);
+    }
+  }, [view]);
+
   useEffect(() => {
     let destroyed = false;
     (async () => {
@@ -65,7 +68,6 @@ export default function EventRoom({
       callRef.current = frame;
       setFrameReady(true);
     })();
-
     return () => {
       destroyed = true;
       const f = callRef.current;
@@ -76,13 +78,11 @@ export default function EventRoom({
     };
   }, []);
 
-  // 3) Reconcile the call frame with the server's assignment.
-  const targetUrl = view?.assignment?.roomUrl ?? null;
-  const targetToken = view?.assignment?.token ?? null;
+  const targetUrl = !leftByChoice ? view?.assignment?.roomUrl ?? null : null;
+  const targetToken = !leftByChoice ? view?.assignment?.token ?? null : null;
   useEffect(() => {
     const frame = callRef.current;
     if (!frame || !frameReady) return;
-
     (async () => {
       try {
         if (targetUrl && targetToken) {
@@ -96,51 +96,68 @@ export default function EventRoom({
           await frame.leave();
         }
       } catch (e) {
-        console.error("Daily move error:", e);
+        console.error("Daily reconcile error:", e);
       }
     })();
   }, [targetUrl, targetToken, frameReady]);
 
-  const inDate = Boolean(view?.assignment);
+  if (error) {
+    return (
+      <div className="card" style={{ maxWidth: 460 }}>
+        <h2>Link not valid</h2>
+        <p className="muted">{error} If you think this is a mistake, contact the organizer.</p>
+      </div>
+    );
+  }
+
+  const inDate = Boolean(view?.assignment) && !leftByChoice;
+  const canLeave = Boolean(view?.assignment) && !leftByChoice;
 
   return (
     <div className="card">
       <div className="banner">
         <div>
           <div className="muted" style={{ fontSize: 13 }}>
-            {view?.status === "running" && view.phase === "date"
-              ? `Now dating`
-              : "Status"}
+            {view?.participant?.name ? `Hi ${view.participant.name}` : "Welcome"}
           </div>
           <div style={{ fontSize: 18, fontWeight: 700 }}>
-            {view?.assignment ? `💞 ${view.assignment.partnerName}` : view?.note ?? "Connecting…"}
+            {inDate && view?.assignment ? `💞 ${view.assignment.partnerName}` : view?.note ?? "Connecting…"}
           </div>
         </div>
         <div className="spacer" />
         <div style={{ textAlign: "right" }}>
           <div className="muted" style={{ fontSize: 13 }}>
-            {view?.phase === "date" ? "Date ends in" : "Next change"}
+            {view?.phase === "DATE" ? "Date ends in" : "Next change"}
           </div>
-          <Countdown
-            phaseEndsAt={view?.phaseEndsAt ?? null}
-            serverNow={view?.serverNow ?? Date.now()}
-          />
+          <Countdown phaseEndsAt={view?.phaseEndsAtMs ?? null} serverNow={view?.serverNowMs ?? Date.now()} />
         </div>
       </div>
 
       <div className="videoStage">
-        {/* Daily mounts its iframe into this element */}
         <div ref={stageRef} style={{ width: "100%", height: "100%" }} />
 
         {!inDate && (
           <div className="overlay">
-            {view?.status === "finished" ? (
+            {view?.status === "FINISHED" ? (
               <>
                 <div className="big">🎉</div>
                 <h2>That's a wrap!</h2>
                 <p className="muted">{view.note}</p>
               </>
-            ) : view?.phase === "break" ? (
+            ) : leftByChoice ? (
+              <>
+                <div className="big">👋</div>
+                <h2>You left this date</h2>
+                <div className="row" style={{ justifyContent: "center" }}>
+                  {view?.assignment && (
+                    <button className="btn secondary" onClick={() => setLeftByChoice(false)}>
+                      Rejoin this date
+                    </button>
+                  )}
+                  <span className="muted">Otherwise you'll join your next date automatically.</span>
+                </div>
+              </>
+            ) : view?.phase === "BREAK" ? (
               <>
                 <div className="big">⏳</div>
                 <h2>{view.note}</h2>
@@ -150,21 +167,24 @@ export default function EventRoom({
               <>
                 <div className="big">⌛</div>
                 <h2>{view?.note ?? "Connecting…"}</h2>
-                {view?.status === "lobby" && (
-                  <p className="muted">Keep this tab open. You'll be placed automatically.</p>
-                )}
               </>
             )}
           </div>
         )}
       </div>
 
-      {view?.status === "running" && (
-        <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>
-          Round {Math.max(view.currentRound + 1, 0)} of {view.totalRounds} · the
-          platform rotates you automatically — no need to refresh.
-        </p>
-      )}
+      <div className="row" style={{ marginTop: 12 }}>
+        {canLeave && (
+          <button className="btn secondary" onClick={() => setLeftByChoice(true)}>
+            Leave this date
+          </button>
+        )}
+        {view?.status === "RUNNING" && (
+          <span className="muted" style={{ fontSize: 13 }}>
+            Round {Math.max(view.currentRound + 1, 0)} of {view.totalRounds} · you're rotated automatically.
+          </span>
+        )}
+      </div>
     </div>
   );
 }

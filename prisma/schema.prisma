@@ -1,0 +1,115 @@
+// Postgres schema for the speed-dating event system.
+// After pulling changes:  npx prisma migrate dev --name modes_and_codes
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum EventStatus {
+  DRAFT
+  LOBBY
+  RUNNING
+  FINISHED
+}
+
+enum EventPhase {
+  LOBBY
+  DATE
+  BREAK
+  FINISHED
+}
+
+enum EventMode {
+  PLANNED
+  INSTANT
+}
+
+enum PresenceStatus {
+  WAITING
+  IN_ROOM
+  LEFT
+  SKIPPED
+}
+
+model Event {
+  id             String      @id @default(cuid())
+  name           String
+  mode           EventMode   @default(PLANNED)
+  status         EventStatus @default(DRAFT)
+  phase          EventPhase  @default(LOBBY)
+  totalRounds    Int         @default(0)
+  roundSeconds   Int         @default(420)
+  breakSeconds   Int         @default(60)
+  currentRound   Int         @default(-1)
+  roundStartedAt DateTime?
+  createdAt      DateTime    @default(now())
+
+  participants Participant[]
+  rounds       Round[]
+}
+
+model Participant {
+  id          String   @id @default(cuid())
+  eventId     String
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name        String
+  email       String?
+  age         Int?
+  gender      String?
+  seeking     String?
+  phone       String?
+  details     Json?
+  accessCode  String?
+  accessToken String   @unique
+  createdAt   DateTime @default(now())
+
+  pairingsA Pairing[]    @relation("PairingA")
+  pairingsB Pairing[]    @relation("PairingB")
+  states    RoundState[]
+
+  @@unique([eventId, email])
+  @@unique([eventId, accessCode])
+}
+
+model Round {
+  id      String @id @default(cuid())
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  index   Int
+
+  pairings Pairing[]
+
+  @@unique([eventId, index])
+}
+
+model Pairing {
+  id      String @id @default(cuid())
+  roundId String
+  round   Round  @relation(fields: [roundId], references: [id], onDelete: Cascade)
+
+  aId String
+  a   Participant  @relation("PairingA", fields: [aId], references: [id])
+  bId String?
+  b   Participant? @relation("PairingB", fields: [bId], references: [id])
+
+  roomName String? @unique
+  roomUrl  String?
+  aToken   String?
+  bToken   String?
+}
+
+model RoundState {
+  id            String         @id @default(cuid())
+  participantId String
+  participant   Participant    @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  roundIndex    Int
+  status        PresenceStatus @default(WAITING)
+  lastSeenAt    DateTime       @default(now())
+
+  @@unique([participantId, roundIndex])
+}

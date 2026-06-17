@@ -47,36 +47,59 @@ git push -u origin main
 `.gitignore` already excludes `node_modules`, `.next`, and `.env.local`, so your
 Daily key is **not** committed. Good.
 
-## Step 3 — Deploy on Railway (recommended, easiest)
+## Free options (Railway's free tier is gone)
 
-1. Go to <https://railway.app> → **New Project** → **Deploy from GitHub repo** →
-   pick your repo.
-2. Railway auto-detects Next.js. Confirm/set:
+Railway now requires a paid plan, so use one of these instead.
+
+### Option A — Cloudflare Tunnel (free, no signup, best for testing) ⭐
+
+Because the app runs as a single process, the simplest way to test across devices
+is to run it on your own machine and expose it with a tunnel. State + the round
+timer work perfectly (one local server), and there's nothing to deploy.
+
+```bash
+# terminal 1 — run the app (with your .env.local in place)
+npm install
+npm run dev
+
+# terminal 2 — expose localhost over HTTPS
+# install cloudflared first: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+cloudflared tunnel --url http://localhost:3000
+```
+
+It prints a public `https://<random>.trycloudflare.com` URL. Open that on your
+phone and other devices. HTTPS is included, which Daily needs for camera access.
+Your laptop must stay awake while testing.
+
+> `ngrok http 3000` does the same thing but now needs a free account + authtoken.
+
+### Option B — Render (free hosted) — see Step 3 below.
+
+---
+
+## Step 3 — Deploy on Render (free hosted)
+
+1. Go to <https://render.com> → **New** → **Web Service** → connect your GitHub
+   repo.
+2. Settings:
+   - **Language / Environment:** Node
    - **Build command:** `npm install && npm run build`
    - **Start command:** `npm start`
-3. Open the service → **Variables** → add:
+   - **Instance type:** **Free** (512 MB, single instance — perfect for the
+     in-memory state).
+3. **Environment → Add Environment Variable:**
    - `DAILY_API_KEY` = your Daily key
    - `ROUND_SECONDS` = `45` (optional; good length for real testing)
    - `BREAK_SECONDS` = `10` (optional)
    - `MAX_ROUNDS` = `7` (optional)
-4. Under **Settings → Networking**, click **Generate Domain**. That public URL is
-   what you open on every device.
+4. Create the service and wait for the build. Use the `https://<name>.onrender.com`
+   URL it gives you.
 
-> Keep it to **one instance** (the default). Do not scale to multiple replicas —
-> the in-memory state assumes a single server.
-
-### Or deploy on Render
-
-1. <https://render.com> → **New** → **Web Service** → connect your repo.
-2. Settings:
-   - **Environment:** Node
-   - **Build command:** `npm install && npm run build`
-   - **Start command:** `npm start`
-   - **Instance type:** any (Free works for testing; note free instances sleep
-     after inactivity and cold-start in ~30s).
-3. **Environment → Add Environment Variable:** `DAILY_API_KEY` (+ the optional
-   `ROUND_SECONDS` / `BREAK_SECONDS` / `MAX_ROUNDS`).
-4. Deploy. Use the `onrender.com` URL it gives you.
+> **Two things to know about Render Free:**
+> - It **spins down after ~15 min idle** and cold-starts in 30–60s. Hit the URL
+>   once to wake it *before* you start an event so participants don't time out.
+> - Keep it to **one instance** — the in-memory state assumes a single server.
+>   (Render Free is single-instance by default, so you're fine.)
 
 ## Step 4 — Test across devices
 

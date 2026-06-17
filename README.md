@@ -1,108 +1,110 @@
-# SpeedDate — rotation runtime prototype
+# SpeedDate — event runtime (DB-backed)
 
-A working slice of the hardest part of a virtual speed-dating product: the
-**event runtime** that rotates participants through timed one-on-one video dates
-automatically, using [Daily.co](https://daily.co) for the video.
+Virtual speed-dating event system: upload participants + a preset pairing
+allocation, email each person a private link, and run a synchronized rotation of
+timed 1:1 Daily video dates on a **restart-proof clock**.
 
-This is intentionally focused. It does **not** include payments, the
-compatibility-matching questionnaire, accounts, or the feedback form — those are
-straightforward by comparison. What it proves out is the risky core: a server
-that authoritatively drives a round clock and moves every participant into the
-right 1:1 Daily room each round, with no repeated pairings.
+> Status: **Step 1 (durable foundation) complete.** Uploads, email delivery, and
+> the polished no-show/leave UX are Steps 2–4. See `PLAN.md`.
 
-## What it does
+## Architecture
 
-- **Host** creates an event and shares a join link.
-- **Participants** join a lobby with a display name.
-- On **Start**, the server builds a round-robin schedule (everyone meets everyone
-  once, nobody repeats; one person sits out per round if the headcount is odd).
-- Each round, the server provisions a **private Daily room per pair** and mints a
-  short-lived **meeting token** per participant.
-- Clients automatically **leave the old room and join the new one** each round,
-  with a live countdown. Between rounds there's a short break.
-- After the last round the event ends.
+- **Next.js (App Router) + TypeScript** — UI, API routes, engine.
+- **Postgres + Prisma** — all state of record (`prisma/schema.prisma`).
+- **Daily REST + daily-js** — per-pair private rooms and tokens.
+- **Derived clock** — the DB stores only an anchor (`currentRound` +
+  `roundStartedAt`); `src/lib/clock.ts` projects the true round/phase from it, so
+  state survives restarts and is consistent across instances. Round advancement
+  and Daily-room provisioning are made idempotent with Postgres advisory locks
+  (`src/lib/eventEngine.ts`).
 
-## Tech
-
-- **Next.js (App Router) + TypeScript** — UI, API routes, and the in-memory event
-  engine in one app.
-- **@daily-co/daily-js** — the prebuilt call frame on the client.
-- **Daily REST API** — room + meeting-token creation, server-side only.
-
-The event state and round clock live in memory and are driven by `setTimeout`
-(see `src/lib/eventManager.ts`). That keeps the prototype to a single command. For
-production this moves to Postgres + Redis with a durable queue driving round
-transitions across multiple instances — but the logic shape stays the same.
+Identity is the **access token** in each participant's URL (`/e/<token>`) — only
+uploaded participants can enter.
 
 ## Setup
 
-1. Install dependencies:
+1. **Install**
 
    ```bash
    npm install
    ```
 
-2. Add your Daily key:
+2. **Provide a Postgres database.** Easiest free option: create a project at
+   [neon.tech](https://neon.tech) and copy the connection string.
 
    ```bash
    cp .env.local.example .env.local
    ```
 
-   Then edit `.env.local` and set `DAILY_API_KEY` to your key from
-   <https://dashboard.daily.co/developers>. (Optionally shorten `ROUND_SECONDS`
-   and `BREAK_SECONDS` for faster testing — defaults are 30s / 8s.)
+   Edit `.env.local` and set:
+   - `DATABASE_URL` — your Postgres connection string
+   - `DAILY_API_KEY` — from <https://dashboard.daily.co/developers>
+   - (optional) `ROUND_SECONDS` / `BREAK_SECONDS` — short for testing (e.g. 30 / 8)
 
-3. Run it:
+3. **Create the database tables**
+
+   ```bash
+   npx prisma migrate dev --name init
+   ```
+
+4. **Seed a test event** (creates participants + a preset allocation and prints
+   everyone's private links)
+
+   ```bash
+   npm run db:seed
+   ```
+
+5. **Run**
 
    ```bash
    npm run dev
    ```
 
-   Open <http://localhost:3000>.
-
 ## Trying the rotation
 
-You need at least **2 participants**, so:
+1. The seed output prints a **host console** URL and one **participant link per
+   person**. Open the host console in one tab.
+2. Open 2–3 of the participant links in separate browser windows (normal +
+   incognito, etc.). Allow camera/mic.
+3. On the host console, click **Start event**.
+4. Each window joins its preset partner with a countdown; after the break they
+   auto-rotate to the next round's partner. Try the **Leave this date** button,
+   and try closing/reopening a participant link to confirm it resumes.
 
-1. On the home page, click **Host a new event** → you land on the host console.
-2. **Copy the join link** and open it in two separate browser windows (e.g. one
-   normal + one incognito, or two different browsers).
-3. Join with two different names. They'll appear in the host's participant list.
-4. Back on the host console, click **Start event**.
-5. Watch both participant windows: each gets placed into a shared Daily room with
-   a countdown. When the round ends, after a short break they're moved to the next
-   date. Add a 3rd or 4th window to see real rotation and the "sitting out" case.
+## What's verified vs. what needs your DB
 
-> Allow camera/mic permission in each window. Each browser window is treated as a
-> separate dater.
+- **Verified in isolation:** the round-robin scheduler and the derived clock
+  (including restart/fast-forward) have unit tests that pass.
+- **Needs your Postgres + Daily key to exercise end-to-end:** migrations, the
+  engine's DB reads/writes, and live Daily rooms. Run the steps above to do a
+  full local pass.
 
 ## Project layout
 
 ```
-src/
-  lib/
-    types.ts          shared types
-    scheduler.ts      round-robin (circle method) pairing schedule
-    daily.ts          Daily REST helpers (rooms + meeting tokens)
-    eventManager.ts   in-memory state + authoritative round timer
-  app/
-    page.tsx                      landing (host / join)
-    host/[eventId]/page.tsx       host console + live monitor
-    join/[eventId]/page.tsx       participant lobby + room
-    api/events/...                REST endpoints
-  components/
-    EventRoom.tsx     Daily call frame + auto leave/join each round
-    Countdown.tsx     clock-skew-corrected countdown
+prisma/
+  schema.prisma     Event, Participant, Round, Pairing, RoundState
+  seed.ts           sample event + participants + allocation
+src/lib/
+  db.ts             Prisma client singleton
+  clock.ts          pure, tested clock projection
+  eventEngine.ts    DB-backed engine: start, ensureProgress, provisioning, views
+  daily.ts          Daily REST (rooms + tokens)
+  scheduler.ts      round-robin generator (used by the seed; real events upload pairs)
+src/app/
+  page.tsx                  organizer landing (create event)
+  host/[eventId]/page.tsx   host console + live monitor
+  e/[token]/page.tsx        participant surface (token-gated)
+  api/events/...            create / start / host
+  api/p/[token]/state       token-gated participant view
+src/components/
+  EventRoom.tsx     Daily frame + reconcile to server assignment + leave/rejoin
+  Countdown.tsx     clock-skew-corrected countdown
 ```
 
-## Where this goes next
-
-1. **Matching** — build the compatibility-scoring step that decides *who is even
-   allowed to be paired*, then schedule rounds within that constraint graph
-   (a harder optimization than plain round-robin).
-2. **Payments** — Razorpay Orders + Checkout, webhook-verified registration.
-3. **Persistence** — move the in-memory engine to Postgres + Redis; drive round
-   transitions with a durable queue so it survives restarts and scales past one
-   server instance.
-4. **Post-event** — feedback form, mutual-match detection, intro emails.
+## Next steps (see PLAN.md)
+Step 2: admin uploads (participants.xlsx + allocation.xlsx). Step 3: email-gated
+link delivery. Step 4: runtime hardening (server-side presence for the partner
+"hasn't joined" screen, durable skip, host controls, throttled provisioning).
+Step 5: load test + pilot.
 ```

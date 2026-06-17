@@ -4,83 +4,83 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import EventRoom from "@/components/EventRoom";
 
+type Info = { name: string; mode: "PLANNED" | "INSTANT"; status: string };
+
 export default function JoinPage() {
   const params = useParams<{ eventId: string }>();
   const eventId = params.eventId;
 
-  const [participantId, setParticipantId] = useState<string | null>(null);
-  const [name, setName] = useState("");
+  const [info, setInfo] = useState<Info | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // Re-use an existing identity for this event if the tab was reloaded.
   useEffect(() => {
-    const saved = sessionStorage.getItem(`sd-pid-${eventId}`);
-    if (saved) setParticipantId(saved);
+    const saved = sessionStorage.getItem(`sd-token-${eventId}`);
+    if (saved) setToken(saved);
+    fetch(`/api/events/${eventId}/info`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => !d.error && setInfo(d as Info))
+      .catch(() => {});
   }, [eventId]);
 
   async function join() {
     setBusy(true);
     setError("");
     try {
+      const payload = info?.mode === "INSTANT" ? { name: value } : { code: value };
       const res = await fetch(`/api/events/${eventId}/join`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Could not join the event.");
+        setError(data.error || "Could not join.");
         return;
       }
-      sessionStorage.setItem(`sd-pid-${eventId}`, data.participantId);
-      setParticipantId(data.participantId);
+      sessionStorage.setItem(`sd-token-${eventId}`, data.token);
+      setToken(data.token);
     } catch {
-      setError("Network error — is the dev server running?");
+      setError("Network error — is the server running?");
     } finally {
       setBusy(false);
     }
   }
 
-  if (participantId) {
+  if (token) {
     return (
       <div className="wrap">
         <div className="brand">
           Speed<span>Date</span>
         </div>
-        <EventRoom eventId={eventId} participantId={participantId} />
+        <EventRoom token={token} />
       </div>
     );
   }
 
+  const isInstant = info?.mode === "INSTANT";
   return (
     <div className="wrap">
       <div className="brand">
         Speed<span>Date</span>
       </div>
       <div className="card" style={{ maxWidth: 460 }}>
-        <h1>Join the event</h1>
+        <h1>{info?.name ?? "Join the event"}</h1>
         <p className="muted">
-          Event code <span className="code">{eventId}</span>. Enter a display name —
-          your dates will see this.
+          {isInstant ? "Enter your name to join the lobby." : "Enter the access code from your invite."}
         </p>
         <input
           className="field"
-          placeholder="Your name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && name.trim() && join()}
+          placeholder={isInstant ? "Your name" : "Access code (e.g. K7P2QX)"}
+          value={value}
+          onChange={(e) => setValue(isInstant ? e.target.value : e.target.value.toUpperCase())}
+          onKeyDown={(e) => e.key === "Enter" && value.trim() && join()}
         />
-        {error && (
-          <p style={{ color: "var(--accent)", fontSize: 14 }}>{error}</p>
-        )}
-        <button
-          className="btn"
-          style={{ marginTop: 8 }}
-          disabled={busy || !name.trim()}
-          onClick={join}
-        >
-          {busy ? "Joining…" : "Enter lobby"}
+        {error && <p style={{ color: "var(--accent)", fontSize: 14 }}>{error}</p>}
+        <button className="btn" style={{ marginTop: 8 }} disabled={busy || !value.trim()} onClick={join}>
+          {busy ? "Joining…" : "Join"}
         </button>
       </div>
     </div>

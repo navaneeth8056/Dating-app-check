@@ -1,21 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getParticipantView } from "@/lib/eventManager";
-
-export const runtime = "nodejs";
+import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
-
-// GET /api/events/:eventId/state?participantId=...  -> per-participant view
-export async function GET(
-  req: NextRequest,
-  { params }: { params: { eventId: string } }
-) {
-  const participantId = req.nextUrl.searchParams.get("participantId");
-  if (!participantId) {
-    return NextResponse.json({ error: "participantId required" }, { status: 400 });
-  }
-  try {
-    return NextResponse.json(getParticipantView(params.eventId, participantId));
-  } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 404 });
-  }
+// DEPRECATED. Replaced by GET /api/p/:token/state (token-gated participant view).
+export async function GET() {
+  return NextResponse.json({ error: "Use /api/p/:token/state with your access token." }, { status: 410 });
 }

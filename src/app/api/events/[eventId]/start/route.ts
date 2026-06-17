@@ -1,14 +1,10 @@
 import { NextResponse } from "next/server";
-import { startEvent } from "@/lib/eventManager";
+import { startEvent } from "@/lib/eventEngine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// POST /api/events/:eventId/start  -> generate schedule and begin round 0
-export async function POST(
-  _req: Request,
-  { params }: { params: { eventId: string } }
-) {
+export async function POST(_req: Request, { params }: { params: { eventId: string } }) {
   try {
     await startEvent(params.eventId);
     return NextResponse.json({ ok: true });
